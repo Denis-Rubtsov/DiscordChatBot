@@ -16,7 +16,7 @@ using var loggerFactory = LoggerFactory.Create(builder =>
 
 var discordToken = RequireConfig(config, "Discord:Token", "TOKEN_PLACEHOLDER");
 var openAiApiKey = RequireConfig(config, "OpenAI:ApiKey", "API_KEY_PLACEHOLDER");
-var openAiModel = config["OpenAI:Model"] ?? "gpt-5.4";
+var openAiModel = config["OpenAI:Model"] ?? "gpt-5.4-mini";
 var realtimeModel = config["OpenAI:RealtimeModel"] ?? "gpt-realtime-2.1";
 var realtimeVoice = config["OpenAI:RealtimeVoice"] ?? "shimmer";
 var imageModel = config["OpenAI:ImageModel"] ?? "gpt-image-1";
