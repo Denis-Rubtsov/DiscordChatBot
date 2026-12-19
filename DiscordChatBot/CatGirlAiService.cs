@@ -78,7 +78,7 @@ class CatGirlAiService
     public async Task<CatGirlReply> ReplyAsync(ulong? guildId, ulong channelId, ulong authorId, string authorName, string userMessage,
         IReadOnlyList<Uri>? imageUrls = null, CancellationToken cancellationToken = default)
     {
-        var relationship = _relationships.GetOrCreate(authorId, authorName);
+        var relationship = _relationships.GetOrCreate(guildId, authorId, authorName);
 
         var systemPrompt = _prompts.Get(guildId).Text +
             "\n\nИспользуй заметку лишь для выбора тона и обновления relationship_note. " +
@@ -112,7 +112,7 @@ class CatGirlAiService
         // каждом следующем сообщении дорого и не нужно.
         var historyText = imageUrls is { Count: > 0 } ? userText + " [прикрепил картинку]" : userText;
         _state.AppendExchange(channelId, historyText, reply, MaxHistoryMessages);
-        if (note is not null) _relationships.UpdateNote(authorId, note);
+        if (note is not null) _relationships.UpdateNote(guildId, authorId, note);
 
         return new CatGirlReply(reply, imagePrompt);
     }

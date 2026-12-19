@@ -224,6 +224,18 @@ class DiscordBotService
                 return;
             }
 
+            if (access.GuildId is null && query.StartsWith("сервер ", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = query.Split(' ', 3, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length != 3 || !ulong.TryParse(parts[1], out var selected) || selected == 0)
+                {
+                    await dm.SendMessageAsync("Укажи сервер и участника: `!мнение сервер ID_сервера ID_участника`.");
+                    return;
+                }
+                access = access.ForServer(selected);
+                query = parts[2];
+            }
+
             var relationship = await access.FindAsync(_relationships, query, IsCurrentMemberAsync);
             if (relationship is null)
             {
@@ -232,8 +244,8 @@ class DiscordBotService
             }
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            var opinion = await _ai.OpinionAsync(guild?.Id, relationship.DisplayName, relationship, cts.Token);
-            if (access.GuildId is ulong serverId &&
+            var opinion = await _ai.OpinionAsync(access.GuildId, relationship.DisplayName, relationship, cts.Token);
+            if (access.RequiresMembership && access.GuildId is ulong serverId &&
                 (guild!.OwnerId != message.Author.Id || !await IsCurrentMemberAsync(serverId, relationship.UserId)))
                 return;
             await SendInChunksAsync(dm, opinion);
@@ -294,7 +306,7 @@ class DiscordBotService
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var greeting = await _ai.GreetNewcomerAsync(user.Guild.Id, name, user.Guild.Name, cts.Token);
             await channel.SendMessageAsync($"{user.Mention} {greeting}");
-            _relationships.EnsureKnown(user.Id, name,
+            _relationships.EnsureKnown(user.Guild.Id, user.Id, name,
                 $"Новичок, зашёл на сервер {DateTime.UtcNow:dd.MM.yyyy}, я его поприветствовала.");
             _logger.LogInformation("Поприветствовала новичка {User}", name);
         }

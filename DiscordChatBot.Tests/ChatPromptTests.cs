@@ -15,6 +15,7 @@ public sealed class ChatPromptTests : IDisposable
     private readonly Recorder _recorder = new();
     private readonly HttpClient _http;
     private readonly CatGirlAiService _ai;
+    private readonly RelationshipStore _memory;
 
     public ChatPromptTests()
     {
@@ -24,9 +25,10 @@ public sealed class ChatPromptTests : IDisposable
         File.WriteAllText(Path.Join(_dir.FullName, "12.txt"), "Правила Альфы");
         File.WriteAllText(Path.Join(_dir.FullName, "34.txt"), "Правила Беты");
 
+        _memory = new RelationshipStore(Path.Join(_dir.FullName, "relationships.json"));
         _ai = new CatGirlAiService(new ChatClient("chat", new ApiKeyCredential("fake"), options),
             new ImageClient("image", "fake"), prompts,
-            new RelationshipStore(Path.Join(_dir.FullName, "relationships.json")),
+            _memory,
             new BotStateStore(Path.Join(_dir.FullName, "state.json")), NullLogger<CatGirlAiService>.Instance);
     }
 
@@ -34,6 +36,27 @@ public sealed class ChatPromptTests : IDisposable
     {
         _http.Dispose();
         _dir.Delete(recursive: true);
+    }
+
+    [Fact]
+    public async Task RepliesReadAndUpdateOnlyTheCurrentNote()
+    {
+        var token = TestContext.Current.CancellationToken;
+        _memory.EnsureKnown(12, 1, "Участник", "Первая заметка");
+        _memory.EnsureKnown(34, 1, "Участник", "Вторая заметка");
+        await _ai.ReplyAsync(12, 101, 1, "Участник", "Привет", cancellationToken: token);
+        Assert.Contains("Первая заметка", _recorder.Prompts[0]);
+        Assert.DoesNotContain("Вторая заметка", _recorder.Prompts[0]);
+        Assert.Equal("Знакомы", _memory.Peek(12, 1)?.Note);
+        Assert.Equal("Вторая заметка", _memory.Peek(34, 1)?.Note);
+
+        await _ai.ReplyAsync(12, 102, 1, "Участник", "Другой канал", cancellationToken: token);
+        Assert.Contains("Знакомы", _recorder.Prompts[1]);
+        await _ai.ReplyAsync(null, 103, 1, "Участник", "Личка", cancellationToken: token);
+        Assert.DoesNotContain("Знакомы", _recorder.Prompts[2]);
+        Assert.DoesNotContain("Вторая заметка", _recorder.Prompts[2]);
+        Assert.Equal(1, _memory.Peek(null, 1)?.MessageCount);
+        Assert.Equal(2, _memory.Peek(12, 1)?.MessageCount);
     }
 
     [Fact]

@@ -3,12 +3,21 @@ sealed class OpinionAccess
 {
     public ulong? GuildId { get; }
 
-    private OpinionAccess(ulong? guildId) => GuildId = guildId;
+    public bool RequiresMembership { get; }
+
+    private OpinionAccess(ulong? guildId, bool requiresMembership)
+        => (GuildId, RequiresMembership) = (guildId, requiresMembership);
+
+    public OpinionAccess ForServer(ulong guildId)
+    {
+        if (RequiresMembership || GuildId is not null) throw new InvalidOperationException();
+        return new(guildId, false);
+    }
 
     public static OpinionAccess? For(ulong requester, ulong? appOwner, ulong? guildId, ulong? guildOwner)
     {
-        if (requester == appOwner) return new(null);
-        if (guildId is > 0 && requester == guildOwner) return new(guildId);
+        if (requester == appOwner) return new(guildId, false);
+        if (guildId is > 0 && requester == guildOwner) return new(guildId, true);
         return null;
     }
 
@@ -28,15 +37,15 @@ sealed class OpinionAccess
         if (string.IsNullOrWhiteSpace(query)) return null;
         if (ulong.TryParse(query, out var id) || Discord.MentionUtils.TryParseUser(query, out id))
         {
-            var member = store.Peek(id);
+            var member = store.Peek(GuildId, id);
             if (member is null || string.IsNullOrWhiteSpace(member.Note)) return null;
-            if (GuildId is ulong server && !await isMember(server, id)) return null;
+            if (RequiresMembership && GuildId is ulong server && !await isMember(server, id)) return null;
             return member;
         }
 
         // Сначала точные совпадения. Не перебираем весь сервер через REST при коротком запросе.
         const int maxChecks = 10;
-        var candidates = store.FindByName(query, maxChecks + 1);
+        var candidates = store.FindByName(GuildId, query, maxChecks + 1);
         var checks = 0;
         MemberRelationship? match = null;
         foreach (var candidate in candidates)
@@ -44,7 +53,7 @@ sealed class OpinionAccess
             if (match != null && match.DisplayName.Equals(query, StringComparison.OrdinalIgnoreCase)
                 && !candidate.DisplayName.Equals(query, StringComparison.OrdinalIgnoreCase)) break;
             if (++checks > maxChecks) return null;
-            if (GuildId is ulong server && !await isMember(server, candidate.UserId)) continue;
+            if (RequiresMembership && GuildId is ulong server && !await isMember(server, candidate.UserId)) continue;
             if (match != null) return null;
             match = candidate;
         }

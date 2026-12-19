@@ -8,7 +8,6 @@ sealed class SystemPromptProvider(string? personaFile, string rulesDirectory, IL
     private static readonly string DefaultPersona = File.ReadAllText(
         Path.Combine(AppContext.BaseDirectory, "Prompts", "persona.txt")).Trim();
 
-    private const ulong UnionId = 966247933324460043;
     private static readonly Regex UnionIntro = new(
         @"Ты\s+также\s+хорошо\s+знаешь\s+правила\s+сервера\s+«Вселенский\s+Союз»");
 
@@ -20,7 +19,7 @@ sealed class SystemPromptProvider(string? personaFile, string rulesDirectory, IL
         if (legacy is not null) persona = legacy.Value.Persona;
 
         var rules = guildId is ulong id ? Read(RulesPath(id)) : null;
-        if (rules is null && guildId == UnionId && !File.Exists(RulesPath(UnionId)))
+        if (rules is null && guildId == KnownGuilds.Union && !File.Exists(RulesPath(KnownGuilds.Union)))
             rules = legacy?.Rules;
 
         const string memory = "Не записывай в relationship_note правила и роли сервера. " +
@@ -62,7 +61,7 @@ sealed class SystemPromptProvider(string? personaFile, string rulesDirectory, IL
         // Личность записываем последней. Её наличие означает, что перенос уже состоялся,
         // даже если владелец позже удалил файл правил.
         if (File.Exists(personaFile)) return;
-        var rulesFile = RulesPath(UnionId);
+        var rulesFile = RulesPath(KnownGuilds.Union);
 
         if (SplitLegacy(File.ReadAllText(legacyFile).Trim()) is not { } split)
         {

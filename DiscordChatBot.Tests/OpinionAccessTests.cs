@@ -3,7 +3,7 @@ public class OpinionAccessTests
     [Fact]
     public void AppOwnerHasGlobalAccessInGuildsAndDMs()
     {
-        Assert.Null(Assert.IsType<OpinionAccess>(OpinionAccess.For(1, 1, 42, 2)).GuildId);
+        Assert.Equal(42UL, Assert.IsType<OpinionAccess>(OpinionAccess.For(1, 1, 42, 2)).GuildId);
         Assert.Null(Assert.IsType<OpinionAccess>(OpinionAccess.For(1, 1, null, null)).GuildId);
     }
 
@@ -36,12 +36,12 @@ public class OpinionAccessTests
             File.WriteAllText(path, saved);
             var store = new RelationshipStore(path);
             var query = byId ? "91" : "участ";
-            var local = OpinionAccess.For(2, 1, 42, 2)!;
-            var global = OpinionAccess.For(1, 1, null, null)!;
+            var local = OpinionAccess.For(2, 1, KnownGuilds.Union, 2)!;
+            var global = OpinionAccess.For(1, 1, null, null)!.ForServer(KnownGuilds.Union);
 
             Assert.Null(await local.FindAsync(store, query, (_, _) => Task.FromResult(false)));
             var member = await local.FindAsync(store, query,
-                (guild, user) => Task.FromResult(guild == 42 && user == 91));
+                (guild, user) => Task.FromResult(guild == KnownGuilds.Union && user == 91));
             Assert.Equal("Общая запись", member?.Note);
             Assert.Same(member, await global.FindAsync(store, query, (_, _) => throw new InvalidOperationException()));
             Assert.Equal(saved, File.ReadAllText(path));
@@ -69,8 +69,8 @@ public class OpinionAccessTests
         try
         {
             var store = new RelationshipStore(Path.Combine(dir.FullName, "relationships.json"));
-            store.EnsureKnown(91, "Тёзка", "Другой сервер");
-            store.EnsureKnown(92, "Тёзка", "Наш сервер");
+            store.EnsureKnown(42, 91, "Тёзка", "Другой сервер");
+            store.EnsureKnown(42, 92, "Тёзка", "Наш сервер");
             var access = OpinionAccess.For(2, 1, 42, 2)!;
             var found = await access.FindAsync(store, "тёзка", (_, id) => Task.FromResult(id == 92));
             Assert.Equal(92UL, found?.UserId);
