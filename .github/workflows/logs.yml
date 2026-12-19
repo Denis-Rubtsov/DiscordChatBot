@@ -1,0 +1,30 @@
+name: Logs
+
+on:
+  workflow_dispatch:
+    inputs:
+      lines:
+        description: Сколько последних строк журнала проверить (1–1000)
+        type: number
+        default: 200
+
+permissions: {}
+
+jobs:
+  logs:
+    if: github.ref == 'refs/heads/main'
+    runs-on: self-hosted
+    environment: Typical
+    timeout-minutes: 2
+    steps:
+      - name: Состояние бота
+        env:
+          LINES_COUNT: ${{ inputs.lines }}
+        run: |
+          set -euo pipefail
+          [[ "$LINES_COUNT" =~ ^([1-9][0-9]{0,2}|1000)$ ]] || exit 1
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          systemctl --user show discordchatbot -p ActiveState -p SubState -p NRestarts
+          # Репозиторий публичный. В полном журнале есть имена участников и запросы к модели.
+          journalctl --user -u discordchatbot _COMM=systemd -n "$LINES_COUNT" -o short-iso --no-pager |
+            awk '/systemd\[[0-9]+\]: (Started|Stopped|Starting|Stopping|discordchatbot.service: (Main process exited|Failed with result|Scheduled restart job))/ { print }'

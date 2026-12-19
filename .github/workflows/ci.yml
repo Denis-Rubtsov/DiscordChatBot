@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+  workflow_dispatch:
+
+# Не прерываем деплой в main новым пушем
+concurrency:
+  group: discordchatbot-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
+jobs:
+  test:
+    name: Сборка, тесты и упаковка образа
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установка .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Кеш NuGet
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'global.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Восстановление пакетов
+        run: dotnet restore DiscordChatBot.sln
+
+      - name: Сборка
+        run: dotnet build DiscordChatBot.sln -c Release --no-restore
+
+      - name: Тесты
+        run: >
+          dotnet test --solution DiscordChatBot.sln -c Release --no-build
+          --report-xunit-trx --results-directory TestResults
+
+      - name: Отчёт о тестах
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: TestResults/
+          if-no-files-found: ignore
+
+      - name: Публикация проверенной сборки
+        run: dotnet publish DiscordChatBot/DiscordChatBot.csproj -c Release --no-build -o published
+
+      - name: Упаковка образа
+        run: docker buildx build --target ci --load -t ghcr.io/denis-rubtsov/discordchatbot:latest .
+
+      - name: Проверка содержимого образа
+        run: |
+          docker run --rm --entrypoint sh ghcr.io/denis-rubtsov/discordchatbot:latest -ec '
+            test -r /app/DiscordChatBot.dll
+            test -s /app/Prompts/persona.txt
+            test ! -e /app/discordchatbot-rules
+            test -r /app/libdave.so
+            test -r /usr/lib/x86_64-linux-gnu/libopus.so
+            test -r /usr/lib/x86_64-linux-gnu/libsodium.so
+            deps=$(ldd /app/libdave.so)
+            echo "$deps"
+            if echo "$deps" | grep -q "not found"; then exit 1; fi
+          '
+
+      - name: Экспорт образа
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: docker save -o discordchatbot.tar ghcr.io/denis-rubtsov/discordchatbot:latest
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: discordchatbot-image
+          path: discordchatbot.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    uses: ./.github/workflows/main.yml
+    secrets: inherit

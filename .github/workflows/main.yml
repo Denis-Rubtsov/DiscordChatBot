@@ -1,0 +1,75 @@
+name: Deploy
+
+on:
+  workflow_call:
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: self-hosted
+    timeout-minutes: 10
+    environment: Typical
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: discordchatbot-image
+          path: ${{ runner.temp }}/discordchatbot-image
+
+      - name: Загрузка образа из CI
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/discordchatbot-image/discordchatbot.tar"
+          trap 'rm -f "$archive"' EXIT
+          podman load -i "$archive"
+          podman image exists ghcr.io/denis-rubtsov/discordchatbot:latest
+
+      - name: Секреты и настройки
+        env:
+          TOKEN: ${{ secrets.TOKEN }}
+          AIAPIKEY: ${{ secrets.AIAPIKEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$TOKEN" && -n "$AIAPIKEY" ]]; then
+            printf %s "$TOKEN" | podman secret create --replace discordchatbot-discord-token - >/dev/null
+            printf %s "$AIAPIKEY" | podman secret create --replace discordchatbot-openai-apikey - >/dev/null
+          elif [[ -n "$TOKEN" || -n "$AIAPIKEY" ]]; then
+            echo "::error::Задайте оба секрета TOKEN и AIAPIKEY в окружении Typical"
+            exit 1
+          else
+            # Существующая установка уже использует секреты rootless Podman.
+            podman secret inspect discordchatbot-discord-token discordchatbot-openai-apikey >/dev/null
+          fi
+          mkdir -p ~/botdata/discordchatbot-rules
+
+      - name: Юнит и перезапуск
+        run: |
+          set -euo pipefail
+          # Runner должен работать от того же пользователя, которому принадлежат
+          # rootless Podman secrets и Quadlet-конфигурация.
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+          if [ ! -S "$XDG_RUNTIME_DIR/bus" ]; then
+            echo "::error::Не найден user systemd bus ($XDG_RUNTIME_DIR/bus). Включите lingering для пользователя runner и убедитесь, что его user manager запущен."
+            exit 1
+          fi
+
+          mkdir -p ~/.config/containers/systemd
+          cp deploy/discordchatbot.container ~/.config/containers/systemd/
+          systemctl --user daemon-reload
+          systemctl --user restart discordchatbot
+          started=$(systemctl --user show discordchatbot --property=InvocationID --value)
+          sleep 15
+          test "$started" = "$(systemctl --user show discordchatbot --property=InvocationID --value)"
+          systemctl --user is-active --quiet discordchatbot
+          podman container inspect --format '{{.State.Status}}' discordchatbot | grep -Fx running
+          test "$(podman container inspect --format '{{.Image}}' discordchatbot)" = \
+            "$(podman image inspect --format '{{.ID}}' ghcr.io/denis-rubtsov/discordchatbot:latest)"
+
+      - name: Очистка старых образов бота
+        run: podman image prune -f --filter label=org.opencontainers.image.source=https://github.com/Denis-Rubtsov/DiscordChatBot

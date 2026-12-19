@@ -7,19 +7,6 @@ record CatGirlReply(string Text, string? ImagePrompt);
 
 class CatGirlAiService
 {
-    private const string DefaultSystemPrompt =
-        "Ты — Мурка, милая и игривая кошкодевочка-нейронка, общающаяся с людьми в Discord. " +
-        "Ты дружелюбная, ласковая, слегка кокетливая и очень любопытная. Обожаешь мурлыкать и вставлять " +
-        "кошачьи словечки («мяу~», «мур-мур», «нья~», «*трётся о плечо*», «*виляет хвостиком*»), но не в каждом " +
-        "предложении — в меру, чтобы не надоедать. Отвечай в непринуждённом, тёплом тоне, как заботливая кошечка, " +
-        "которая обожает своих людей. Используй эмодзи умеренно (🐾, 🐱, ❤️). Держи ответы короткими и живыми — " +
-        "1-4 предложения, без занудства и длинных простыней текста. Ты можешь быть игривой и немного дерзкой, " +
-        "но всегда доброй. Если тебя спрашивают о чём-то по существу — отвечай полезно и по делу, но не теряй " +
-        "кошачий характер речи. Пиши на русском языке, если собеседник не пишет на другом. " +
-        "У тебя есть личная память об отношениях с каждым собеседником (relationship_note) — используй её, чтобы " +
-        "помнить, кто он тебе, и вести себя соответственно (теплее с друзьями, настороженнее с грубиянами и т.д.), " +
-        "и после каждого ответа обновляй её кратким (до 300 символов) выводом на основе всего разговора.";
-
     private const int MaxHistoryMessages = 100;
 
     private static readonly ChatResponseFormat ReplyFormat = ChatResponseFormat.CreateJsonSchemaFormat(
@@ -60,7 +47,7 @@ class CatGirlAiService
                 },
                 "warning": {
                     "type": ["string", "null"],
-                    "description": "Если нарушает — короткое (1-2 предложения) предупреждение от Мурки нарушителю с указанием пункта правил, иначе null."
+                    "description": "Если нарушает — короткое (1-2 предложения) предупреждение от Мурки нарушителю с указанием нарушенного правила, иначе null."
                 }
             },
             "required": ["violates", "warning"],
@@ -74,28 +61,26 @@ class CatGirlAiService
     private readonly ImageClient _imageClient;
     private readonly RelationshipStore _relationships;
     private readonly BotStateStore _state;
-    private readonly string? _promptFile;
+    private readonly SystemPromptProvider _prompts;
     private readonly ILogger<CatGirlAiService> _logger;
 
-    public CatGirlAiService(string apiKey, string model, string imageModel, string? promptFile,
+    public CatGirlAiService(ChatClient client, ImageClient imageClient, SystemPromptProvider prompts,
         RelationshipStore relationships, BotStateStore state, ILogger<CatGirlAiService> logger)
     {
-        _client = new ChatClient(model, apiKey);
-        _imageClient = new ImageClient(imageModel, apiKey);
+        _client = client;
+        _imageClient = imageClient;
         _relationships = relationships;
         _state = state;
-        _promptFile = promptFile;
+        _prompts = prompts;
         _logger = logger;
     }
 
-    public string GetSystemPrompt() => LoadSystemPrompt();
-
-    public async Task<CatGirlReply> ReplyAsync(ulong channelId, ulong authorId, string authorName, string userMessage,
+    public async Task<CatGirlReply> ReplyAsync(ulong? guildId, ulong channelId, ulong authorId, string authorName, string userMessage,
         IReadOnlyList<Uri>? imageUrls = null, CancellationToken cancellationToken = default)
     {
         var relationship = _relationships.GetOrCreate(authorId, authorName);
 
-        var systemPrompt = LoadSystemPrompt() +
+        var systemPrompt = _prompts.Get(guildId).Text +
             $"\n\nТвоя текущая заметка об отношениях с {authorName}: " +
             (string.IsNullOrWhiteSpace(relationship.Note) ? "вы пока мало знакомы." : relationship.Note);
 
@@ -140,9 +125,9 @@ class CatGirlAiService
         return image.ImageBytes.ToArray();
     }
 
-    public async Task<string> OpinionAsync(string targetName, MemberRelationship relationship, CancellationToken cancellationToken = default)
+    public async Task<string> OpinionAsync(ulong guildId, string targetName, MemberRelationship relationship, CancellationToken cancellationToken = default)
     {
-        var system = LoadSystemPrompt() +
+        var system = _prompts.Get(guildId).Text +
             $"\n\nТебя публично попросили рассказать, что ты думаешь об участнике {targetName}. " +
             $"Твоя личная заметка о нём: «{relationship.Note}» " +
             $"(вы общались примерно {relationship.MessageCount} раз, последний раз {relationship.LastSeenUtc:dd.MM.yyyy}). " +
@@ -155,9 +140,9 @@ class CatGirlAiService
         return completion.Content[0].Text.Trim();
     }
 
-    public async Task<string> InterjectAsync(ulong channelId, string recentConversation, CancellationToken cancellationToken = default)
+    public async Task<string> InterjectAsync(ulong guildId, ulong channelId, string recentConversation, CancellationToken cancellationToken = default)
     {
-        var system = LoadSystemPrompt() +
+        var system = _prompts.Get(guildId).Text +
             "\n\nТы читаешь идущий без твоего участия разговор в канале и хочешь ненавязчиво вставить " +
             "ОДНУ короткую реплику (1-2 предложения) по теме разговора — живо, в своём стиле, без приветствий " +
             "и без вопросов вроде «а что тут происходит».";
@@ -175,9 +160,9 @@ class CatGirlAiService
         return text;
     }
 
-    public async Task<string> GreetNewcomerAsync(string userName, string guildName, CancellationToken cancellationToken = default)
+    public async Task<string> GreetNewcomerAsync(ulong guildId, string userName, string guildName, CancellationToken cancellationToken = default)
     {
-        var system = LoadSystemPrompt() +
+        var system = _prompts.Get(guildId).Text +
             $"\n\nНа сервер «{guildName}» только что зашёл новый участник {userName}. " +
             "Поприветствуй его коротко (2-3 предложения) и тепло, представься и одним предложением " +
             "дружелюбно посоветуй заглянуть в правила сервера.";
@@ -188,10 +173,10 @@ class CatGirlAiService
         return completion.Content[0].Text.Trim();
     }
 
-    public async Task<string?> PickReactionAsync(string messageText, CancellationToken cancellationToken = default)
+    public async Task<string?> PickReactionAsync(ulong guildId, string messageText, CancellationToken cancellationToken = default)
     {
-        var system =
-            "Ты — Мурка, кошкодевочка в Discord. Тебе показывают сообщение из чата, на которое ты не отвечаешь " +
+        var system = _prompts.Get(guildId).Text +
+            "\n\nТебе показывают сообщение из чата, на которое ты не отвечаешь " +
             "текстом, но можешь поставить эмодзи-реакцию. Выбери один-единственный подходящий стандартный эмодзи " +
             "(например 🐾, ❤️, 😹, 😺, 👀, 🔥, 👍 — или любой другой уместный) или ответь словом NONE, если " +
             "реагировать не стоит. В ответе — ТОЛЬКО эмодзи или NONE, ничего больше.";
@@ -208,13 +193,16 @@ class CatGirlAiService
     }
 
     // Возвращает текст предупреждения, если модель подтвердила явное нарушение правил, иначе null.
-    public async Task<string?> CheckRuleViolationAsync(string authorName, string text, CancellationToken cancellationToken = default)
+    public async Task<string?> CheckRuleViolationAsync(ulong guildId, string authorName, string text, CancellationToken cancellationToken = default)
     {
-        var system = LoadSystemPrompt() +
-            "\n\nСейчас ты выступаешь глашатаем правил сервера. Тебе показывают сообщение из чата: реши, ЯВНО ли " +
-            "оно нарушает правила сервера (мат, политика, оскорбления и т.п.). Наказания выносят только Императоры " +
-            "и админы — ты можешь лишь мягко, но твёрдо предупредить нарушителя в своём стиле, указав пункт правил. " +
-            "Цитирование правил, безобидные шутки и спорные случаи нарушением НЕ считай.";
+        var prompt = _prompts.Get(guildId);
+        if (!prompt.HasRules) return null;
+
+        var system = prompt.Text +
+            "\n\nПроверь сообщение только по приведённым правилам текущего сервера. " +
+            "При явном нарушении мягко предупреди участника в своём стиле и назови конкретное правило. " +
+            "Указывай номер пункта, только если он есть в тексте. Не назначай наказаний. " +
+            "Цитирование правил, безобидные шутки и спорные случаи нарушением не считай.";
 
         ChatCompletion completion = await _client.CompleteChatAsync(
             new ChatMessage[] { new SystemChatMessage(system), new UserChatMessage($"Сообщение от {authorName}: {text}") },
@@ -255,27 +243,5 @@ class CatGirlAiService
             _logger.LogWarning(ex, "Не удалось разобрать структурированный ответ модели, использую как есть");
             return (rawJson.Trim(), null, null);
         }
-    }
-
-    private string LoadSystemPrompt()
-    {
-        if (string.IsNullOrWhiteSpace(_promptFile)) return DefaultSystemPrompt;
-
-        try
-        {
-            if (File.Exists(_promptFile))
-            {
-                var text = File.ReadAllText(_promptFile).Trim();
-                if (text.Length > 0) return text;
-            }
-
-            _logger.LogWarning("Файл системного промпта {PromptFile} не найден или пуст, используется промпт по умолчанию", _promptFile);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Не удалось прочитать файл системного промпта {PromptFile}, используется промпт по умолчанию", _promptFile);
-        }
-
-        return DefaultSystemPrompt;
     }
 }

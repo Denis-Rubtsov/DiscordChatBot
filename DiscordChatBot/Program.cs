@@ -2,6 +2,8 @@ using Discord;
 using Discord.WebSocket;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using OpenAI.Chat;
+using OpenAI.Images;
 
 var config = new ConfigurationBuilder()
     .AddJsonFile("appsettings.json", true)
@@ -20,7 +22,9 @@ var openAiModel = config["OpenAI:Model"] ?? "gpt-5.4-mini";
 var realtimeModel = config["OpenAI:RealtimeModel"] ?? "gpt-realtime-2.1";
 var realtimeVoice = config["OpenAI:RealtimeVoice"] ?? "shimmer";
 var imageModel = config["OpenAI:ImageModel"] ?? "gpt-image-1";
-var promptFile = config["SystemPromptFile"];
+var prompts = new SystemPromptProvider(config["SystemPromptFile"],
+    config["GuildRulesDirectory"] ?? "discordchatbot-rules", loggerFactory.CreateLogger<SystemPromptProvider>());
+prompts.ImportLegacy(config["LegacySystemPromptFile"]);
 var relationshipsFile = config["RelationshipsFile"] ?? "relationships.json";
 var stateFile = config["StateFile"] ?? "botstate.json";
 // GuildMembers — привилегированный интент (нужен для приветствия новичков): его надо включить
@@ -46,8 +50,9 @@ var discordClient = new DiscordSocketClient(new DiscordSocketConfig
 
 var relationships = new RelationshipStore(relationshipsFile);
 var state = new BotStateStore(stateFile);
-var ai = new CatGirlAiService(openAiApiKey, openAiModel, imageModel, promptFile, relationships, state, loggerFactory.CreateLogger<CatGirlAiService>());
-var voice = new VoiceChatService(openAiApiKey, realtimeModel, realtimeVoice, ai.GetSystemPrompt, relationships, loggerFactory.CreateLogger<VoiceChatService>());
+var ai = new CatGirlAiService(new ChatClient(openAiModel, openAiApiKey), new ImageClient(imageModel, openAiApiKey),
+    prompts, relationships, state, loggerFactory.CreateLogger<CatGirlAiService>());
+var voice = new VoiceChatService(openAiApiKey, realtimeModel, realtimeVoice, prompts, relationships, loggerFactory.CreateLogger<VoiceChatService>());
 var bot = new DiscordBotService(discordClient, ai, voice, relationships, state, loggerFactory.CreateLogger<DiscordBotService>());
 
 await bot.StartAsync(discordToken);
