@@ -90,6 +90,13 @@ class DiscordBotService
 
         var content = message.Content.Trim();
 
+        // Перехватываем команду и в личке, и в активных каналах до обычного ответа и реакций.
+        if (content.StartsWith("!мнение", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = Task.Run(() => HandleOpinionAsync(message));
+            return Task.CompletedTask;
+        }
+
         if (message.Author is SocketGuildUser guildUser)
         {
             if (content.Equals("!войс", StringComparison.OrdinalIgnoreCase))
@@ -102,12 +109,6 @@ class DiscordBotService
                 _ = Task.Run(() => HandleVoiceLeaveAsync(message, guildUser));
                 return Task.CompletedTask;
             }
-            if (content.StartsWith("!мнение", StringComparison.OrdinalIgnoreCase))
-            {
-                _ = Task.Run(() => HandleOpinionAsync(message, guildUser.Guild.Id));
-                return Task.CompletedTask;
-            }
-
             TrackActivity(message);
 
             if (LooksLikeRuleViolation(content))
@@ -192,46 +193,58 @@ class DiscordBotService
         }
     }
 
-    private async Task HandleOpinionAsync(SocketUserMessage message, ulong guildId)
+    private async Task<bool> IsCurrentMemberAsync(ulong guildId, ulong userId)
     {
         try
         {
-            var target = message.MentionedUsers.FirstOrDefault(u => u.Id != _client.CurrentUser.Id);
-            MemberRelationship? relationship;
-            string name;
+            return await _client.Rest.GetGuildUserAsync(guildId, userId) is not null;
+        }
+        catch (Discord.Net.HttpException ex) when (ex.HttpCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return false;
+        }
+    }
 
-            if (target is not null)
+    private async Task HandleOpinionAsync(SocketUserMessage message)
+    {
+        try
+        {
+            var guild = (message.Channel as SocketGuildChannel)?.Guild;
+            if (guild is null && message.Channel is not IDMChannel) return;
+
+            IApplication app = await _client.GetApplicationInfoAsync();
+            var ownerId = app.Team?.OwnerUserId ?? app.Owner?.Id;
+            var access = OpinionAccess.For(message.Author.Id, ownerId, guild?.Id, guild?.OwnerId);
+            if (access is null) return;
+
+            var dm = await message.Author.CreateDMChannelAsync();
+            var query = message.Content.Trim()["!мнение".Length..].Trim();
+            if (query.Length == 0)
             {
-                relationship = _relationships.Peek(target.Id);
-                name = target.GlobalName ?? target.Username;
-            }
-            else
-            {
-                var query = message.Content.Trim()["!мнение".Length..].Trim();
-                if (query.Length == 0)
-                {
-                    await message.Channel.SendMessageAsync("мяу, о ком спрашиваешь? напиши `!мнение @кто-то` 🐾");
-                    return;
-                }
-                relationship = _relationships.FindByName(query);
-                name = relationship?.DisplayName ?? query;
+                await dm.SendMessageAsync("Напиши `!мнение @участник`, имя или числовой ID.");
+                return;
             }
 
-            if (relationship is null || string.IsNullOrWhiteSpace(relationship.Note))
+            ulong? targetId = message.MentionedUsers.FirstOrDefault(u => u.Id != _client.CurrentUser.Id)?.Id;
+            if (targetId is null && ulong.TryParse(query, out var id)) targetId = id;
+            var relationship = await access.FindAsync(_relationships, targetId, query, IsCurrentMemberAsync);
+            if (relationship is null)
             {
-                await message.Channel.SendMessageAsync($"мур... я пока слишком мало знаю про {name}, нам надо больше пообщаться 🐾");
+                await dm.SendMessageAsync("Не нашла участника с заметкой. Попробуй упоминание или ID.");
                 return;
             }
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            var opinion = await _ai.OpinionAsync(guildId, name, relationship, cts.Token);
-            await SendInChunksAsync(message.Channel, opinion);
-            MarkBotPosted(message.Channel.Id);
+            var opinion = await _ai.OpinionAsync(guild?.Id, relationship.DisplayName, relationship, cts.Token);
+            if (access.GuildId is ulong serverId &&
+                (guild!.OwnerId != message.Author.Id || !await IsCurrentMemberAsync(serverId, relationship.UserId)))
+                return;
+            await SendInChunksAsync(dm, opinion);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Не удалось рассказать мнение");
-            await message.Channel.SendMessageAsync("мяу... что-то пошло не так 🐾");
+            // При закрытых ЛС ответ в общий канал не отправляем.
+            _logger.LogWarning(ex, "Не удалось отправить мнение в личные сообщения");
         }
     }
 
