@@ -22,43 +22,21 @@ class VoiceChatService
     private readonly string _realtimeModel;
     private readonly string _voice;
     private readonly SystemPromptProvider _prompts;
-    private readonly RelationshipStore _relationships;
     private readonly ILogger<VoiceChatService> _logger;
     private readonly ConcurrentDictionary<ulong, VoiceSession> _sessions = new();
 
     public VoiceChatService(string apiKey, string realtimeModel, string voice,
-        SystemPromptProvider prompts, RelationshipStore relationships, ILogger<VoiceChatService> logger)
+        SystemPromptProvider prompts, ILogger<VoiceChatService> logger)
     {
         _realtimeClient = new RealtimeClient(apiKey);
         _realtimeModel = realtimeModel;
         _voice = voice;
         _prompts = prompts;
-        _relationships = relationships;
         _logger = logger;
     }
 
-    // Голосовая Мурка получает тот же системный промпт, что и текстовая (личность + правила
-    // сервера), плюс её заметки об участниках, которые сейчас сидят в этом голосовом канале.
-    private string BuildInstructions(SocketVoiceChannel channel)
-    {
-        var sb = new System.Text.StringBuilder(_prompts.Get(channel.Guild.Id).Text);
-        sb.Append(VoiceStyleAddendum);
-
-        var known = channel.ConnectedUsers
-            .Where(u => !u.IsBot)
-            .Select(u => (Name: u.GlobalName ?? u.Username, Relationship: _relationships.Peek(u.Id)))
-            .Where(x => x.Relationship is not null && !string.IsNullOrWhiteSpace(x.Relationship.Note))
-            .ToList();
-
-        if (known.Count > 0)
-        {
-            sb.Append("\n\nСейчас в голосовом канале с тобой эти участники, вот твои заметки о них:");
-            foreach (var (name, relationship) in known)
-                sb.Append($"\n- {name}: {relationship!.Note}");
-        }
-
-        return sb.ToString();
-    }
+    private string BuildInstructions(SocketVoiceChannel channel) =>
+        _prompts.Get(channel.Guild.Id).Text + VoiceStyleAddendum;
 
     public bool IsActive(ulong guildId) => _sessions.ContainsKey(guildId);
 

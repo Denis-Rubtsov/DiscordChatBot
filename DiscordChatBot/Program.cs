@@ -52,7 +52,7 @@ var relationships = new RelationshipStore(relationshipsFile);
 var state = new BotStateStore(stateFile);
 var ai = new CatGirlAiService(new ChatClient(openAiModel, openAiApiKey), new ImageClient(imageModel, openAiApiKey),
     prompts, relationships, state, loggerFactory.CreateLogger<CatGirlAiService>());
-var voice = new VoiceChatService(openAiApiKey, realtimeModel, realtimeVoice, prompts, relationships, loggerFactory.CreateLogger<VoiceChatService>());
+var voice = new VoiceChatService(openAiApiKey, realtimeModel, realtimeVoice, prompts, loggerFactory.CreateLogger<VoiceChatService>());
 var bot = new DiscordBotService(discordClient, ai, voice, relationships, state, loggerFactory.CreateLogger<DiscordBotService>());
 
 await bot.StartAsync(discordToken);
