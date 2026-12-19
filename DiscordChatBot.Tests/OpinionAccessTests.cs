@@ -35,16 +35,48 @@ public class OpinionAccessTests
             const string saved = """{"91":{"UserId":91,"DisplayName":"Участник","Note":"Общая запись","MessageCount":5}}""";
             File.WriteAllText(path, saved);
             var store = new RelationshipStore(path);
-            ulong? id = byId ? 91UL : null;
+            var query = byId ? "91" : "участ";
             var local = OpinionAccess.For(2, 1, 42, 2)!;
             var global = OpinionAccess.For(1, 1, null, null)!;
 
-            Assert.Null(await local.FindAsync(store, id, "участ", (_, _) => Task.FromResult(false)));
-            var member = await local.FindAsync(store, id, "участ",
+            Assert.Null(await local.FindAsync(store, query, (_, _) => Task.FromResult(false)));
+            var member = await local.FindAsync(store, query,
                 (guild, user) => Task.FromResult(guild == 42 && user == 91));
             Assert.Equal("Общая запись", member?.Note);
-            Assert.Same(member, await global.FindAsync(store, id, "участ", (_, _) => throw new InvalidOperationException()));
+            Assert.Same(member, await global.FindAsync(store, query, (_, _) => throw new InvalidOperationException()));
             Assert.Equal(saved, File.ReadAllText(path));
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
+    }
+
+    [Theory]
+    [InlineData("<@123> !мнение <@!91>", "<@!91>")]
+    [InlineData("<@!123>!МНЕНИЕ 91", "91")]
+    [InlineData("!мнение Участник", "Участник")]
+    [InlineData("<@123> привет", null)]
+    public void CommandUsesOnlyTheExplicitArgument(string content, string? expected)
+    {
+        Assert.Equal(expected, OpinionAccess.ParseQuery(content, 123));
+    }
+
+    [Fact]
+    public async Task LookupFiltersNamesakesByGuildAndRejectsAmbiguity()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new RelationshipStore(Path.Combine(dir.FullName, "relationships.json"));
+            store.EnsureKnown(91, "Тёзка", "Другой сервер");
+            store.EnsureKnown(92, "Тёзка", "Наш сервер");
+            var access = OpinionAccess.For(2, 1, 42, 2)!;
+            var found = await access.FindAsync(store, "тёзка", (_, id) => Task.FromResult(id == 92));
+            Assert.Equal(92UL, found?.UserId);
+            Assert.Null(await access.FindAsync(store, "тёзка", (_, _) => Task.FromResult(true)));
+            var mentioned = await access.FindAsync(store, "<@!92>", (_, _) => Task.FromResult(true));
+            Assert.Same(found, mentioned);
         }
         finally
         {

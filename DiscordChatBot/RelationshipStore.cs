@@ -51,12 +51,14 @@ class RelationshipStore
         }
     }
 
-    public MemberRelationship? FindByName(string name)
+    public MemberRelationship[] FindByName(string name, int limit)
     {
         lock (_lock)
         {
-            return _members.Values.FirstOrDefault(m => m.DisplayName.Equals(name, StringComparison.OrdinalIgnoreCase))
-                ?? _members.Values.FirstOrDefault(m => m.DisplayName.Contains(name, StringComparison.OrdinalIgnoreCase));
+            return _members.Values
+                .Where(m => !string.IsNullOrWhiteSpace(m.Note) && m.DisplayName.Contains(name, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(m => m.DisplayName.Equals(name, StringComparison.OrdinalIgnoreCase))
+                .Take(limit).ToArray();
         }
     }
 

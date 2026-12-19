@@ -91,9 +91,9 @@ class DiscordBotService
         var content = message.Content.Trim();
 
         // Перехватываем команду и в личке, и в активных каналах до обычного ответа и реакций.
-        if (content.StartsWith("!мнение", StringComparison.OrdinalIgnoreCase))
+        if (OpinionAccess.ParseQuery(content, _client.CurrentUser.Id) is { } query)
         {
-            _ = Task.Run(() => HandleOpinionAsync(message));
+            _ = Task.Run(() => HandleOpinionAsync(message, query));
             return Task.CompletedTask;
         }
 
@@ -205,7 +205,7 @@ class DiscordBotService
         }
     }
 
-    private async Task HandleOpinionAsync(SocketUserMessage message)
+    private async Task HandleOpinionAsync(SocketUserMessage message, string query)
     {
         try
         {
@@ -218,16 +218,13 @@ class DiscordBotService
             if (access is null) return;
 
             var dm = await message.Author.CreateDMChannelAsync();
-            var query = message.Content.Trim()["!мнение".Length..].Trim();
             if (query.Length == 0)
             {
                 await dm.SendMessageAsync("Напиши `!мнение @участник`, имя или числовой ID.");
                 return;
             }
 
-            ulong? targetId = message.MentionedUsers.FirstOrDefault(u => u.Id != _client.CurrentUser.Id)?.Id;
-            if (targetId is null && ulong.TryParse(query, out var id)) targetId = id;
-            var relationship = await access.FindAsync(_relationships, targetId, query, IsCurrentMemberAsync);
+            var relationship = await access.FindAsync(_relationships, query, IsCurrentMemberAsync);
             if (relationship is null)
             {
                 await dm.SendMessageAsync("Не нашла участника с заметкой. Попробуй упоминание или ID.");
