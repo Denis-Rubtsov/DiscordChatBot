@@ -4,6 +4,7 @@ using OpenAI.Chat;
 using OpenAI.Images;
 
 record CatGirlReply(string Text, string? ImagePrompt);
+sealed class ReplyQueueFullException : Exception { }
 
 class CatGirlAiService
 {
@@ -73,7 +74,16 @@ class CatGirlAiService
         jsonSchemaFormatDescription: "Вердикт Мурки как глашатая правил сервера",
         jsonSchemaIsStrict: true);
 
-    private readonly Dictionary<(ulong? Guild, ulong User), Task> _pendingReplies = new();
+    internal const int MaxWaitingReplies = 10;
+
+    private sealed class ReplyQueue
+    {
+        public Task Tail { get; set; } = Task.CompletedTask;
+        public int Count { get; set; }
+    }
+
+    private readonly Dictionary<(ulong? Guild, ulong User), ReplyQueue> _pendingReplies = new();
+    private readonly TimeProvider _timeProvider;
     private readonly ChatClient _client;
     private readonly ImageClient _imageClient;
     private readonly RelationshipStore _relationships;
@@ -82,7 +92,7 @@ class CatGirlAiService
     private readonly ILogger<CatGirlAiService> _logger;
 
     public CatGirlAiService(ChatClient client, ImageClient imageClient, SystemPromptProvider prompts,
-        RelationshipStore relationships, BotStateStore state, ILogger<CatGirlAiService> logger)
+        RelationshipStore relationships, BotStateStore state, ILogger<CatGirlAiService> logger, TimeProvider? timeProvider = null)
     {
         _client = client;
         _imageClient = imageClient;
@@ -90,19 +100,27 @@ class CatGirlAiService
         _state = state;
         _prompts = prompts;
         _logger = logger;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task<CatGirlReply> ReplyAsync(ulong? guildId, ulong channelId, ulong authorId, string authorName, string userMessage,
-        IReadOnlyList<Uri>? imageUrls = null, CancellationToken cancellationToken = default)
+        Func<string, Task> sendText, IReadOnlyList<Uri>? imageUrls = null, CancellationToken cancellationToken = default)
     {
         // Порядок задаём до первого await, пока шлюз ещё не передал следующее сообщение.
         var key = (guildId, authorId);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task previous;
+        ReplyQueue queue;
         lock (_pendingReplies)
         {
-            previous = _pendingReplies.GetValueOrDefault(key, Task.CompletedTask);
-            _pendingReplies[key] = done.Task;
+            if (!_pendingReplies.TryGetValue(key, out var existing))
+                _pendingReplies[key] = existing = new ReplyQueue();
+            queue = existing;
+            // В Count входит и сообщение, которое сейчас обрабатываем.
+            if (queue.Count >= 1 + MaxWaitingReplies) throw new ReplyQueueFullException();
+            previous = queue.Tail;
+            queue.Tail = done.Task;
+            queue.Count++;
         }
 
         try
@@ -110,20 +128,20 @@ class CatGirlAiService
             // Даже первое сообщение обрабатываем вне цикла шлюза.
             await previous.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             cancellationToken.ThrowIfCancellationRequested();
-            return await ReplyInOrderAsync(guildId, channelId, authorId, authorName, userMessage, imageUrls, cancellationToken);
+            return await ReplyInOrderAsync(guildId, channelId, authorId, authorName, userMessage, sendText, imageUrls, cancellationToken);
         }
         finally
         {
             lock (_pendingReplies)
             {
-                if (_pendingReplies[key] == done.Task) _pendingReplies.Remove(key);
+                if (--queue.Count == 0) _pendingReplies.Remove(key);
                 done.SetResult();
             }
         }
     }
 
     private async Task<CatGirlReply> ReplyInOrderAsync(ulong? guildId, ulong channelId, ulong authorId,
-        string authorName, string userMessage, IReadOnlyList<Uri>? imageUrls, CancellationToken cancellationToken)
+        string authorName, string userMessage, Func<string, Task> sendText, IReadOnlyList<Uri>? imageUrls, CancellationToken cancellationToken)
     {
         var relationship = _relationships.GetOrCreate(guildId, authorId, authorName);
         // В контекст ответа и генерации картинок попадает только одна из фиксированных подсказок.
@@ -155,15 +173,33 @@ class CatGirlAiService
 
         var options = new ChatCompletionOptions { Temperature = 1.0f, ResponseFormat = ReplyFormat };
 
-        ChatCompletion completion = await _client.CompleteChatAsync(messages, options, cancellationToken);
+        // У каждого запроса своя минута на генерацию, независимо от времени ожидания в очереди.
+        ChatCompletion completion;
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1), _timeProvider))
+        using (var generation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token))
+            completion = await _client.CompleteChatAsync(messages, options, generation.Token);
         var reply = ParseReply(completion.Content[0].Text);
+        await sendText(reply.Text);
 
         // В историю картинка попадает текстовой пометкой: повторно слать её в модель при
         // каждом следующем сообщении дорого и не нужно.
         var historyText = imageUrls is { Count: > 0 } ? userText + " [прикрепил картинку]" : userText;
-        _state.AppendExchange(channelId, historyText, reply.Text, MaxHistoryMessages);
+        SaveDeliveredHistory(() => _state.AppendExchange(channelId, historyText, reply.Text, MaxHistoryMessages));
         await UpdateMemoryAsync(guildId, authorId, relationship.Note, historyText, reply.Text, cancellationToken);
         return reply;
+    }
+
+    private void SaveDeliveredHistory(Action append)
+    {
+        try
+        {
+            append();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Ответ уже доставлен. Не отправляем следом сообщение о сбое генерации.
+            _logger.LogWarning(ex, "Не удалось сохранить историю канала");
+        }
     }
 
     private async Task UpdateMemoryAsync(ulong? guildId, ulong authorId, string previousNote,
@@ -227,7 +263,8 @@ class CatGirlAiService
         return completion.Content[0].Text.Trim();
     }
 
-    public async Task<string> InterjectAsync(ulong guildId, ulong channelId, string recentConversation, CancellationToken cancellationToken = default)
+    public async Task InterjectAsync(ulong guildId, ulong channelId, string recentConversation,
+        Func<string, Task> sendText, CancellationToken cancellationToken = default)
     {
         var system = _prompts.Get(guildId).Text +
             "\n\nТы читаешь идущий без твоего участия разговор в канале и хочешь ненавязчиво вставить " +
@@ -243,8 +280,8 @@ class CatGirlAiService
             new ChatCompletionOptions { Temperature = 1.0f }, cancellationToken);
 
         var text = completion.Content[0].Text.Trim();
-        _state.AppendBotMessage(channelId, text, MaxHistoryMessages);
-        return text;
+        await sendText(text);
+        SaveDeliveredHistory(() => _state.AppendBotMessage(channelId, text, MaxHistoryMessages));
     }
 
     public async Task<string> GreetNewcomerAsync(ulong guildId, string userName, string guildName, CancellationToken cancellationToken = default)

@@ -14,10 +14,11 @@ public class OpinionAccessTests
     {
         ulong? owner = 1;
         Task<ulong?> GetOwner() => Task.FromResult(owner);
-        var access = OpinionAccess.For(1, await GetOwner(), null, null)!;
+        var access = Assert.IsType<OpinionAccess>(await OpinionAccess.AuthorizeAsync(1, null, GetOwner,
+            _ => throw new InvalidOperationException()));
         if (server is ulong id) access = access.ForServer(id);
 
-        Task<bool> CanSend() => access.CanSendAsync(1, 91, GetOwner, () => null, (_, _) => throw new InvalidOperationException());
+        Task<bool> CanSend() => access.CanSendAsync(1, 91, GetOwner, _ => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException());
         Assert.True(await CanSend());
         owner = 2;
         Assert.False(await CanSend());
@@ -32,11 +33,31 @@ public class OpinionAccessTests
     {
         var access = OpinionAccess.For(2, 1, 42, 2)!;
         Task<bool> CanSend(ulong owner, bool member) => access.CanSendAsync(2, 91,
-            () => throw new InvalidOperationException(), () => owner,
+            () => throw new InvalidOperationException(), id => Task.FromResult<ulong?>(id == 42 ? owner : null),
             (guild, target) => Task.FromResult(member && guild == 42 && target == 91));
         Assert.True(await CanSend(2, true));
         Assert.False(await CanSend(3, true));
         Assert.False(await CanSend(2, false));
+    }
+
+    [Fact]
+    public async Task GuildTransferRequiresAFreshLookupForEachAuthorizationAndDelivery()
+    {
+        var owners = new Queue<ulong?>([2, 3, 3, 3, null]);
+        Task<ulong?> GuildOwner(ulong id)
+        {
+            Assert.Equal(42UL, id);
+            return Task.FromResult(owners.Dequeue());
+        }
+        static Task<ulong?> AppOwner() => Task.FromResult<ulong?>(1);
+        static Task<bool> Member(ulong guild, ulong user) => Task.FromResult(true);
+
+        var old = Assert.IsType<OpinionAccess>(await OpinionAccess.AuthorizeAsync(2, 42, AppOwner, GuildOwner));
+        Assert.False(await old.CanSendAsync(2, 91, AppOwner, GuildOwner, Member));
+        Assert.Null(await OpinionAccess.AuthorizeAsync(2, 42, AppOwner, GuildOwner));
+        var current = Assert.IsType<OpinionAccess>(await OpinionAccess.AuthorizeAsync(3, 42, AppOwner, GuildOwner));
+        Assert.False(await current.CanSendAsync(3, 91, AppOwner, GuildOwner, Member));
+        Assert.Empty(owners);
     }
 
     [Fact]

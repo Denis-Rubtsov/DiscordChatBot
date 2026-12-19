@@ -159,16 +159,21 @@ class DiscordBotService
 
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var guildId = (message.Channel as IGuildChannel)?.GuildId;
             var reply = await _ai.ReplyAsync(guildId, message.Channel.Id, message.Author.Id,
-                message.Author.GlobalName ?? message.Author.Username, content, imageUrls, cts.Token);
-            await SendInChunksAsync(message.Channel, reply.Text);
-            MarkBotPosted(message.Channel.Id);
-            _logger.LogInformation("Ответил в канале {ChannelId}", message.Channel.Id);
+                message.Author.GlobalName ?? message.Author.Username, content, async text =>
+                {
+                    await SendInChunksAsync(message.Channel, text);
+                    MarkBotPosted(message.Channel.Id);
+                    _logger.LogInformation("Ответил в канале {ChannelId}", message.Channel.Id);
+                }, imageUrls);
 
             if (reply.ImagePrompt is { Length: > 0 } prompt)
                 await SendGeneratedImageAsync(message.Channel, prompt);
+        }
+        catch (ReplyQueueFullException)
+        {
+            await message.Channel.SendMessageAsync("мяу, я ещё отвечаю на твои сообщения. Пришли это чуть позже 🐾");
         }
         catch (Exception ex)
         {
@@ -213,14 +218,19 @@ class DiscordBotService
         return app.Team?.OwnerUserId ?? app.Owner?.Id;
     }
 
+    // После переподключения прежний SocketGuild может больше не получать обновления.
+    private async Task<ulong?> GetGuildOwnerAsync(ulong guildId)
+        => (await _client.Rest.GetGuildAsync(guildId))?.OwnerId;
+
     private async Task HandleOpinionAsync(SocketUserMessage message, string query)
     {
         try
         {
-            var guild = (message.Channel as SocketGuildChannel)?.Guild;
-            if (guild is null && message.Channel is not IDMChannel) return;
+            var guildId = (message.Channel as IGuildChannel)?.GuildId;
+            if (guildId is null && message.Channel is not IDMChannel) return;
 
-            var access = OpinionAccess.For(message.Author.Id, await GetApplicationOwnerAsync(), guild?.Id, guild?.OwnerId);
+            var access = await OpinionAccess.AuthorizeAsync(message.Author.Id, guildId,
+                GetApplicationOwnerAsync, GetGuildOwnerAsync);
             if (access is null) return;
 
             var dm = await message.Author.CreateDMChannelAsync();
@@ -252,7 +262,7 @@ class DiscordBotService
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var opinion = await _ai.OpinionAsync(access.GuildId, relationship.DisplayName, relationship, cts.Token);
             if (!await access.CanSendAsync(message.Author.Id, relationship.UserId, GetApplicationOwnerAsync,
-                () => guild?.OwnerId, IsCurrentMemberAsync))
+                GetGuildOwnerAsync, IsCurrentMemberAsync))
                 return;
             await SendInChunksAsync(dm, opinion);
         }
@@ -429,8 +439,8 @@ class DiscordBotService
         }
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        var text = await _ai.InterjectAsync(activity.Channel.Guild.Id, activity.Channel.Id, conversation, cts.Token);
-        await activity.Channel.SendMessageAsync(text);
+        await _ai.InterjectAsync(activity.Channel.Guild.Id, activity.Channel.Id, conversation,
+            text => activity.Channel.SendMessageAsync(text), cts.Token);
         MarkBotPosted(activity.Channel.Id);
         _logger.LogInformation("Вставила свою реплику в разговор в канале {Channel}", activity.Channel.Name);
     }

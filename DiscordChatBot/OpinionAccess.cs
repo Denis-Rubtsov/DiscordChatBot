@@ -21,11 +21,19 @@ sealed class OpinionAccess
         return null;
     }
 
+    public static async Task<OpinionAccess?> AuthorizeAsync(ulong requester, ulong? guildId,
+        Func<Task<ulong?>> getApplicationOwner, Func<ulong, Task<ulong?>> getGuildOwner)
+    {
+        var appOwner = await getApplicationOwner();
+        var guildOwner = requester != appOwner && guildId is > 0 ? await getGuildOwner(guildId.Value) : null;
+        return For(requester, appOwner, guildId, guildOwner);
+    }
+
     public async Task<bool> CanSendAsync(ulong requester, ulong target, Func<Task<ulong?>> getApplicationOwner,
-        Func<ulong?> getGuildOwner, Func<ulong, ulong, Task<bool>> isMember)
+        Func<ulong, Task<ulong?>> getGuildOwner, Func<ulong, ulong, Task<bool>> isMember)
     {
         if (!RequiresMembership) return requester == await getApplicationOwner();
-        return GuildId is ulong server && await isMember(server, target) && requester == getGuildOwner();
+        return GuildId is ulong server && await isMember(server, target) && requester == await getGuildOwner(server);
     }
 
     public static string? ParseQuery(string content, ulong botId)
