@@ -1,10 +1,13 @@
 using System.Text.Json;
 
+enum RelationshipTone { Neutral, Warm, Guarded }
+
 class MemberRelationship
 {
     public ulong UserId { get; set; }
     public string DisplayName { get; set; } = "";
     public string Note { get; set; } = "";
+    public RelationshipTone Tone { get; set; }
     public int MessageCount { get; set; }
     public DateTime LastSeenUtc { get; set; }
 }
@@ -122,14 +125,23 @@ class RelationshipStore
         }
     }
 
-    public void UpdateNote(ulong? guildId, ulong userId, string note)
+    public void UpdateNote(ulong? guildId, ulong userId, string note, RelationshipTone tone = RelationshipTone.Neutral)
     {
         lock (_lock)
         {
             if (Members(guildId)?.GetValueOrDefault(userId) is not { } member) return;
 
-            member.Note = note;
-            Save();
+            var previous = (member.Note, member.Tone);
+            (member.Note, member.Tone) = (note, tone);
+            try
+            {
+                Save();
+            }
+            catch
+            {
+                (member.Note, member.Tone) = previous;
+                throw;
+            }
         }
     }
 
@@ -141,9 +153,11 @@ class RelationshipStore
         if (_legacy)
         {
             var backup = _file + ".legacy.bak";
-            if (!File.Exists(backup)) File.Copy(_file, backup);
-            _legacy = false;
+            if (File.Exists(backup))
+                backup = $"{_file}.legacy.{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.bak";
+            File.Copy(_file, backup);
         }
         File.Move(tmp, _file, overwrite: true);
+        _legacy = false;
     }
 }

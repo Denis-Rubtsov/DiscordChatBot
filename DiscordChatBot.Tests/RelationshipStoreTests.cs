@@ -33,6 +33,24 @@ public sealed class RelationshipStoreTests : IDisposable
         Assert.Equal(old, File.ReadAllText(FilePath + ".legacy.bak"));
     }
 
+    [Fact]
+    public void MigratingAgainAfterRollbackBacksUpBothLegacyFiles()
+    {
+        const string first = """{"91":{"UserId":91,"Note":"До отката"}}""";
+        const string second = """{"91":{"UserId":91,"Note":"После отката"}}""";
+        File.WriteAllText(FilePath, first);
+        new RelationshipStore(FilePath).GetOrCreate(null, 1, "Мурка");
+        File.WriteAllText(FilePath, second);
+        var store = new RelationshipStore(FilePath);
+        store.GetOrCreate(12, 1, "Мурка");
+        store.GetOrCreate(12, 1, "Мурка");
+
+        Assert.Equal(first, File.ReadAllText(FilePath + ".legacy.bak"));
+        var backup = Assert.Single(Directory.GetFiles(_dir.FullName, "relationships.json.legacy.*.bak"));
+        Assert.Equal(second, File.ReadAllText(backup));
+        Assert.Equal("После отката", new RelationshipStore(FilePath).Peek(KnownGuilds.Union, 91)?.Note);
+    }
+
     [Theory]
     [InlineData("91")]
     [InlineData("Участник")]

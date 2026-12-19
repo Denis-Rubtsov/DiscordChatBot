@@ -20,5 +20,5 @@ TestResults/
 **/discordchatbot-rules/
 **/discordchatbot-*.txt
 
-**/relationships.json.legacy.bak
+**/relationships.json.legacy*.bak
 **/relationships.json.tmp

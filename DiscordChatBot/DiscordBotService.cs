@@ -129,7 +129,8 @@ class DiscordBotService
 
         if (isMentioned || isReplyToBot) _state.AddActiveChannel(message.Channel.Id);
 
-        _ = Task.Run(() => HandleMessageAsync(message));
+        // Ставим сообщения в очередь в порядке событий шлюза. ReplyAsync продолжает работу асинхронно.
+        _ = HandleMessageAsync(message);
         return Task.CompletedTask;
     }
 
@@ -205,6 +206,13 @@ class DiscordBotService
         }
     }
 
+    private async Task<ulong?> GetApplicationOwnerAsync()
+    {
+        // GetApplicationInfoAsync кеширует владельца до выхода из Discord.
+        IApplication app = await _client.Rest.GetCurrentBotInfoAsync();
+        return app.Team?.OwnerUserId ?? app.Owner?.Id;
+    }
+
     private async Task HandleOpinionAsync(SocketUserMessage message, string query)
     {
         try
@@ -212,9 +220,7 @@ class DiscordBotService
             var guild = (message.Channel as SocketGuildChannel)?.Guild;
             if (guild is null && message.Channel is not IDMChannel) return;
 
-            IApplication app = await _client.GetApplicationInfoAsync();
-            var ownerId = app.Team?.OwnerUserId ?? app.Owner?.Id;
-            var access = OpinionAccess.For(message.Author.Id, ownerId, guild?.Id, guild?.OwnerId);
+            var access = OpinionAccess.For(message.Author.Id, await GetApplicationOwnerAsync(), guild?.Id, guild?.OwnerId);
             if (access is null) return;
 
             var dm = await message.Author.CreateDMChannelAsync();
@@ -245,15 +251,15 @@ class DiscordBotService
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var opinion = await _ai.OpinionAsync(access.GuildId, relationship.DisplayName, relationship, cts.Token);
-            if (access.RequiresMembership && access.GuildId is ulong serverId &&
-                (guild!.OwnerId != message.Author.Id || !await IsCurrentMemberAsync(serverId, relationship.UserId)))
+            if (!await access.CanSendAsync(message.Author.Id, relationship.UserId, GetApplicationOwnerAsync,
+                () => guild?.OwnerId, IsCurrentMemberAsync))
                 return;
             await SendInChunksAsync(dm, opinion);
         }
         catch (Exception ex)
         {
             // При закрытых ЛС ответ в общий канал не отправляем.
-            _logger.LogWarning(ex, "Не удалось отправить мнение в личные сообщения");
+            _logger.LogWarning("Не удалось отправить мнение в личные сообщения ({ErrorType})", ex.GetType().Name);
         }
     }
 

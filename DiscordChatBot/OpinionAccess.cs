@@ -21,6 +21,13 @@ sealed class OpinionAccess
         return null;
     }
 
+    public async Task<bool> CanSendAsync(ulong requester, ulong target, Func<Task<ulong?>> getApplicationOwner,
+        Func<ulong?> getGuildOwner, Func<ulong, ulong, Task<bool>> isMember)
+    {
+        if (!RequiresMembership) return requester == await getApplicationOwner();
+        return GuildId is ulong server && await isMember(server, target) && requester == getGuildOwner();
+    }
+
     public static string? ParseQuery(string content, ulong botId)
     {
         const string command = "!мнение";

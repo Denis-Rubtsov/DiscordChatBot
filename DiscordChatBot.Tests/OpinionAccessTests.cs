@@ -7,6 +7,38 @@ public class OpinionAccessTests
         Assert.Null(Assert.IsType<OpinionAccess>(OpinionAccess.For(1, 1, null, null)).GuildId);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(42UL)]
+    public async Task ApplicationOwnershipIsCheckedAgainBeforeDelivery(ulong? server)
+    {
+        ulong? owner = 1;
+        Task<ulong?> GetOwner() => Task.FromResult(owner);
+        var access = OpinionAccess.For(1, await GetOwner(), null, null)!;
+        if (server is ulong id) access = access.ForServer(id);
+
+        Task<bool> CanSend() => access.CanSendAsync(1, 91, GetOwner, () => null, (_, _) => throw new InvalidOperationException());
+        Assert.True(await CanSend());
+        owner = 2;
+        Assert.False(await CanSend());
+        Assert.Null(OpinionAccess.For(1, await GetOwner(), null, null));
+        Assert.NotNull(OpinionAccess.For(2, await GetOwner(), null, null));
+        owner = null;
+        Assert.False(await CanSend());
+    }
+
+    [Fact]
+    public async Task GuildOwnerAndMembershipAreBothCheckedAgainBeforeDelivery()
+    {
+        var access = OpinionAccess.For(2, 1, 42, 2)!;
+        Task<bool> CanSend(ulong owner, bool member) => access.CanSendAsync(2, 91,
+            () => throw new InvalidOperationException(), () => owner,
+            (guild, target) => Task.FromResult(member && guild == 42 && target == 91));
+        Assert.True(await CanSend(2, true));
+        Assert.False(await CanSend(3, true));
+        Assert.False(await CanSend(2, false));
+    }
+
     [Fact]
     public void GuildOwnerCanOnlyRequestFromTheirOwnGuild()
     {
