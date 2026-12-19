@@ -21,18 +21,18 @@ class VoiceChatService
     private readonly RealtimeClient _realtimeClient;
     private readonly string _realtimeModel;
     private readonly string _voice;
-    private readonly Func<string> _systemPromptProvider;
+    private readonly SystemPromptProvider _prompts;
     private readonly RelationshipStore _relationships;
     private readonly ILogger<VoiceChatService> _logger;
     private readonly ConcurrentDictionary<ulong, VoiceSession> _sessions = new();
 
     public VoiceChatService(string apiKey, string realtimeModel, string voice,
-        Func<string> systemPromptProvider, RelationshipStore relationships, ILogger<VoiceChatService> logger)
+        SystemPromptProvider prompts, RelationshipStore relationships, ILogger<VoiceChatService> logger)
     {
         _realtimeClient = new RealtimeClient(apiKey);
         _realtimeModel = realtimeModel;
         _voice = voice;
-        _systemPromptProvider = systemPromptProvider;
+        _prompts = prompts;
         _relationships = relationships;
         _logger = logger;
     }
@@ -41,7 +41,7 @@ class VoiceChatService
     // сервера), плюс её заметки об участниках, которые сейчас сидят в этом голосовом канале.
     private string BuildInstructions(SocketVoiceChannel channel)
     {
-        var sb = new System.Text.StringBuilder(_systemPromptProvider());
+        var sb = new System.Text.StringBuilder(_prompts.Get(channel.Guild.Id).Text);
         sb.Append(VoiceStyleAddendum);
 
         var known = channel.ConnectedUsers

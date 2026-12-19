@@ -16,3 +16,6 @@ out/
 **/state.json
 **/state.json.tmp
 .env
+TestResults/
+**/discordchatbot-rules/
+**/discordchatbot-*.txt

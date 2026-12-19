@@ -104,14 +104,14 @@ class DiscordBotService
             }
             if (content.StartsWith("!мнение", StringComparison.OrdinalIgnoreCase))
             {
-                _ = Task.Run(() => HandleOpinionAsync(message));
+                _ = Task.Run(() => HandleOpinionAsync(message, guildUser.Guild.Id));
                 return Task.CompletedTask;
             }
 
             TrackActivity(message);
 
             if (LooksLikeRuleViolation(content))
-                _ = Task.Run(() => HandleModerationAsync(message));
+                _ = Task.Run(() => HandleModerationAsync(message, guildUser.Guild.Id));
         }
 
         var isDirectMessage = message.Channel is IDMChannel;
@@ -121,8 +121,8 @@ class DiscordBotService
 
         if (!isDirectMessage && !isMentioned && !isReplyToBot && !isActiveChannel)
         {
-            if (message.Author is SocketGuildUser && content.Length > 3 && Random.Shared.NextDouble() < ReactionProbability)
-                _ = Task.Run(() => HandleReactionAsync(message));
+            if (message.Channel is IGuildChannel channel && content.Length > 3 && Random.Shared.NextDouble() < ReactionProbability)
+                _ = Task.Run(() => HandleReactionAsync(message, channel.GuildId));
             return Task.CompletedTask;
         }
 
@@ -158,7 +158,8 @@ class DiscordBotService
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            var reply = await _ai.ReplyAsync(message.Channel.Id, message.Author.Id,
+            var guildId = (message.Channel as IGuildChannel)?.GuildId;
+            var reply = await _ai.ReplyAsync(guildId, message.Channel.Id, message.Author.Id,
                 message.Author.GlobalName ?? message.Author.Username, content, imageUrls, cts.Token);
             await SendInChunksAsync(message.Channel, reply.Text);
             MarkBotPosted(message.Channel.Id);
@@ -191,7 +192,7 @@ class DiscordBotService
         }
     }
 
-    private async Task HandleOpinionAsync(SocketUserMessage message)
+    private async Task HandleOpinionAsync(SocketUserMessage message, ulong guildId)
     {
         try
         {
@@ -223,7 +224,7 @@ class DiscordBotService
             }
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            var opinion = await _ai.OpinionAsync(name, relationship, cts.Token);
+            var opinion = await _ai.OpinionAsync(guildId, name, relationship, cts.Token);
             await SendInChunksAsync(message.Channel, opinion);
             MarkBotPosted(message.Channel.Id);
         }
@@ -234,12 +235,12 @@ class DiscordBotService
         }
     }
 
-    private async Task HandleReactionAsync(SocketUserMessage message)
+    private async Task HandleReactionAsync(SocketUserMessage message, ulong guildId)
     {
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var emojiText = await _ai.PickReactionAsync(message.Content, cts.Token);
+            var emojiText = await _ai.PickReactionAsync(guildId, message.Content, cts.Token);
             if (emojiText is null || !Emoji.TryParse(emojiText, out var emoji)) return;
             await message.AddReactionAsync(emoji);
             _logger.LogInformation("Поставила реакцию {Emoji} в канале {ChannelId}", emojiText, message.Channel.Id);
@@ -250,7 +251,7 @@ class DiscordBotService
         }
     }
 
-    private async Task HandleModerationAsync(SocketUserMessage message)
+    private async Task HandleModerationAsync(SocketUserMessage message, ulong guildId)
     {
         try
         {
@@ -258,7 +259,7 @@ class DiscordBotService
                 return;
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            var warning = await _ai.CheckRuleViolationAsync(
+            var warning = await _ai.CheckRuleViolationAsync(guildId,
                 message.Author.GlobalName ?? message.Author.Username, message.Content, cts.Token);
             if (warning is null) return;
 
@@ -281,7 +282,7 @@ class DiscordBotService
 
             var name = user.GlobalName ?? user.Username;
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            var greeting = await _ai.GreetNewcomerAsync(name, user.Guild.Name, cts.Token);
+            var greeting = await _ai.GreetNewcomerAsync(user.Guild.Id, name, user.Guild.Name, cts.Token);
             await channel.SendMessageAsync($"{user.Mention} {greeting}");
             _relationships.EnsureKnown(user.Id, name,
                 $"Новичок, зашёл на сервер {DateTime.UtcNow:dd.MM.yyyy}, я его поприветствовала.");
@@ -400,7 +401,7 @@ class DiscordBotService
         }
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        var text = await _ai.InterjectAsync(activity.Channel.Id, conversation, cts.Token);
+        var text = await _ai.InterjectAsync(activity.Channel.Guild.Id, activity.Channel.Id, conversation, cts.Token);
         await activity.Channel.SendMessageAsync(text);
         MarkBotPosted(activity.Channel.Id);
         _logger.LogInformation("Вставила свою реплику в разговор в канале {Channel}", activity.Channel.Name);

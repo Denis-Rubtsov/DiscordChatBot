@@ -18,3 +18,10 @@ DiscordChatBot/botstate.json
 
 # VPS publish output (real secrets live in out/appsettings.json there, never committed)
 out/
+
+# Release artifacts and private prompt overrides
+TestResults/
+published/
+discordchatbot.tar
+discordchatbot-rules/
+discordchatbot-*.txt
